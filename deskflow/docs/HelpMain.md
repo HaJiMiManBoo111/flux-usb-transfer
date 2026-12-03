@@ -1,7 +1,7 @@
 Welcome to the Flux Help!
 
 ## Introduction
-* [Homepage](https://github.com/HaJiMiManBoo111/harmonyos-usb-transfer) - Project home page
+* [Homepage](https://github.com/HaJiMiManBoo111/flux-usb-transfer) - Project home page
 * [Code](https://github.com/deskflow/deskflow) - Read the code
 
 ## User Guides

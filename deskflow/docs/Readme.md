@@ -2,7 +2,7 @@
 
 Flux is a free and open source keyboard and mouse sharing app. Use the keyboard, mouse, or trackpad of one computer to control nearby computers, and work seamlessly between them.
 
-[Homepage](https://github.com/HaJiMiManBoo111/harmonyos-usb-transfer) [Code](https://github.com/deskflow/deskflo)
+[Homepage](https://github.com/HaJiMiManBoo111/flux-usb-transfer) [Code](https://github.com/deskflow/deskflow)
 
 ## Getting help online
 
