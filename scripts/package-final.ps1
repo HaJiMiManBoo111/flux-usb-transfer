@@ -12,7 +12,7 @@ $LicEx   = Join-Path $Root 'deskflow\LICENSES\LicenseRef-OpenSSL-Exception.txt'
 $Dist    = Join-Path $Root 'dist'
 $Tmp     = Join-Path $Root 'tmp'
 $Seven   = 'C:\Program Files\7-Zip\7z.exe'
-$Zip     = Join-Path $Root 'flux-1.27.0-flux.zip'
+$Zip     = Join-Path $Root 'flux-1.27.1-flux.zip'
 $Readme  = Join-Path $Root 'README-dist.md'
 
 function Need($p) { if (-not (Test-Path -LiteralPath $p)) { throw "Missing: $p" } }

@@ -1,288 +1,144 @@
-# 灵犀 (Lingxi) 接口契约与设计说明
+# Flux 架构说明
 
-Windows ↔ 鸿蒙（HarmonyOS PC）双向传文件工具的设计契约与实测结论。本文档记录**实现约束与设备行为实测结果**，改源码前先读一遍。
+Flux 是 Deskflow 1.27.0（Windows 端 Qt/C++ 键鼠与文件共享）与鸿蒙电脑客户端「灵犀」（ArkTS + NDJSON native 插件，bundle `com.deskflow.ohospoc`）源码级合并后的双端产品：一套键鼠跨两块屏，文件可经 USB 或键鼠连接传输，剪贴板单向自动同步。本文件只描述**当前实现**的进程划分、两条传输通道、注入/剪贴板链路、保活机制与常量，不覆盖安装与构建细节。
 
-## 硬性技术约束（违反即编译失败）
+## 1 组件划分
 
-1. **只能用 C# 5**。编译器是 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`（.NET Framework 4）。
-   - 禁止：`$"..."` 字符串插值、`?.` 空传播、`nameof`、表达式体成员 `=>`、自动属性初始化器、`out var`、元组、模式匹配。
-   - 允许：`string.Format`、`var`、LINQ、泛型、lambda。WinForms 里用后台线程而不是 `async/await`（`UiInvoke` 统一 marshal 回 UI 线程）。
-2. 目标框架引用：`/r:System.Windows.Forms.dll /r:System.Drawing.dll`。
-3. 编译命令（Git Bash 里跑必须先 `export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'`，否则 `/nologo` 被改写成路径；且**必须 `cd` 到 `src` 目录再编译**）：
-   ```
-   csc.exe /nologo /target:winexe /out:../Lingxi.exe /win32icon:../res/app.ico /win32manifest:../res/app.manifest /r:System.Windows.Forms.dll /r:System.Drawing.dll HdcCore.cs Program.cs MainForm.cs Fluent.cs
-   ```
-   简单起见直接跑仓库根的 `build.cmd`，它会自动找 csc 并带上图标与 manifest。
+| 进程（Windows） | 源码 | 职责 |
+|---|---|---|
+| `flux.exe` | `deskflow/src/apps/deskflow-gui/flux-gui.cpp` | Qt Widgets 壳：主窗口、设置、文件传输页、日志；用 `QProcess` 拉起并托管 core |
+| `flux-core.exe` | `deskflow/src/apps/deskflow-core/` | 真正干活的 server/client：TCP 24800、注入事件生成、DFTR 文件发送、剪贴板、IPC 服务端 |
+| `flux-daemon.exe` | `deskflow/src/apps/deskflow-daemon/DaemonApp.cpp` | 仅 Windows 构建，系统服务；在 UAC 安全桌面/登录界面经 `MSWindowsWatchdog` 提权拉起 core（`CoreProcess::ProcessMode::Service`） |
 
-## 源码结构
+GUI 启动 core 时只传一个位置参数：模式字符串 `server` 或 `client`（`CoreProcess::start`，`CoreProcess.cpp:419`），server 模式另写临时配置文件（`:421-437`）；`ProcessMode::Desktop` 走 `QProcess`，`Service` 走 daemon（`:493-497`）。GUI 进程自身还有 `flux` 的 QLocalServer 做单实例检查（`MainWindow.cpp:133/197`）。
 
-| 文件 | 职责 |
-|---|---|
-| `src/HdcCore.cs` | 核心逻辑：设备解析、`Send` / `Pull` / `ListRemote` / `RemoteDirSize`、`hdc.exe` 多路径查找 |
-| `src/Program.cs` | 入口：无参进 GUI，带参走静默模式（`--list` / `--pull`） |
-| `src/MainForm.cs` | 全部界面与布局（手算 `SetBounds`，无设计师文件） |
-| `src/Fluent.cs` | 自绘控件库（`FluentButton` / `FlatProgress` / `CardPanel` / `StatusPill` / `FluentTabs` / `GripBar`）、DPI 缩放层 `Fluent.S()`、速率计 `SpeedMeter` |
-| `res/app.ico`、`res/app.manifest` | 图标（9 档）与 DPI 感知声明 |
-| `tests/verify*.ps1` | 真机验收脚本 |
+**IPC**：Qt `QLocalServer`/`QLocalSocket`，服务名 `kCoreIpcName = "@CMAKE_PROJECT_NAME@-core"`（`common/Constants.h.in:24`，工程名 `flux`，CMake 见 `deskflow/CMakeLists.txt:93-94`），Windows 上即命名管道 `\\.\pipe\flux-core`。协议是单行文本 `command[=args]`：
 
----
+- GUI → core：`stop`；`sendFiles=` + 用 ASCII `0x1f` 连接的绝对路径（`CoreIpcClient.cpp:32-40`，`CoreIpcServer.cpp:41-47`）。
+- core → GUI：`connectionState`、`fileTransferProgress`。后者载荷为 `"<已发>/<总数> <文件名> <字节>"`（`Server.cpp:2141`，GUI 在 `CoreProcess.cpp:666-667` 转成 `fileTransferProgress` 信号，`FileTransferPage.cpp:938` 显示为 `KVM <args>`）。所有 core→GUI 推送都经 `ipcSendToClient` 排队投递（`CoreIpc.cpp:13-22`）。
 
-# 发送方向：Windows → 鸿蒙
+## 2 两条文件传输通道
 
-## 已实测的设备事实（不要重新探索，直接用）
+### 2.1 hdc 通道（USB 直传）
 
-- hdc 可执行：程序按序查找 ① exe 同目录 `hdc.exe` ② 环境变量 `LINGXI_HDC` ③ `PATH` ④ DevEco Studio 默认安装路径。实测 `Ver: 3.2.0f`，5.7MB，可脱离 DevEco 独立运行。
-- `hdc list targets -v` 输出形如：
-  ```
-  <serial>\t\tUSB\tConnected\tlocalhost\thdc
-  COMn\t\tUART\tReady
-  ```
-  匹配 USB 的正则：`^\s*(\S+)\s+USB\s+Connected`
-- 可写目标目录（全部已实测可写）：
-  - 桌面 `/storage/media/100/local/files/Docs/Desktop`  ← **本工具的默认目标**
-  - 下载 `/storage/media/100/local/files/Docs/Download`
-  - 文档 `/storage/media/100/local/files/Docs/Documents`
-  - 图片 `/storage/media/100/local/files/Docs/Images`
-  - 视频 `/storage/media/100/local/files/Docs/Videos`
-  - 音乐 `/storage/media/100/local/files/Docs/Music`
-- 传文件：`hdc -t <sn> file send "<本地路径>" "<远程完整路径>"`，成功输出 `FileTransfer finish, Size:N, File count = 1, time:Xms rate:YkB/s`。
-- 传目录：`hdc -t <sn> file send "<本地目录>" "<远程父目录>"`，**在远程父目录下新建同名目录**。
-- **成败判定只能靠 stdout 含 `FileTransfer finish`**：hdc 失败时退出码也可能是 0。
-- **进度可轮询**（已实测）：传输进行中 `hdc shell "stat -c %s <远程路径>"` 返回不断增长的字节数，且与传输并发不阻塞。
-- 中文文件名、带空格文件名均已验证可传。
-- 速度参考：26–31 MB/s，120MB 约 4.5s。
+`deskflow/src/lib/gui/transfer/HdcProcess.{h,cpp}` 封装 `hdc.exe`：`resolveDevice()`、`listRemote()`、`remoteDirSize()`、`send()`、`pull()`、`wakeScreen()`，统一用 `QProcess` 调 `hdc file send` / `hdc file recv` 与 `hdc shell`：参数分别为 `{"-t", serial, "file", "send", ...}`（`HdcProcess.cpp:721`、目录分支 `:832-833`）、`{"-t", serial, "file", "recv", ...}`（`:907`）。进度由解析 hdc 标准输出得到，信号 `progress(done,total,currentFile)` 与 `logLine`。
 
-## 命令行模式（`src/Program.cs`）
+线程模型（`FileTransferPage::startWorker()`，`FileTransferPage.cpp:175-231`）：传输 worker 线程 objectName `FileTransferHdc`（`:181-191`），目录浏览与设备枚举单独一个 `FileTransferHdcList` 线程与独立 `HdcProcess`（`:196-203`）。这样 10 GB 级拉取不会饿死目录列表；`requestRemoteListing()` 用 `std::atomic<quint64> m_listingGen` 代际号丢弃陈旧回灌（`:657`）。修复前只用一个 worker，327 秒的大拉取会把切目录请求全部堵在同一线程。
+
+本地路径必须转反斜杠：Windows `hdc.exe` 把 `C:/...` 当相对路径再拼工作目录，`HdcProcess` 三处调用 `QDir::toNativeSeparators()`（`sendOneFile`、目录分支 `send`、`pullOne` 的本地暂存目录）；远端路径保持正斜杠。
+
+### 2.2 KVM/DFTR 通道（走键鼠同一条 TCP）
+
+协议帧（`deskflow/src/lib/deskflow/FileChunk.h:22`）：
 
 ```
-Lingxi.exe                          无参 → 打开窗口
-Lingxi.exe <path> [<path>...]       裸路径 → 静默发送到鸿蒙桌面
-Lingxi.exe --pull <remote> [<remote>...] [--to <localDir>]
-Lingxi.exe --list <remoteDir>
-Lingxi.exe --log <file>             追加把全过程写到该文件
+"DFTR" (4) | mark (1) | length (4, big endian) | data (length bytes)
+data = transferId (4, little endian) | chunkType (1) | payload
 ```
 
-输出行（stdout，同时进 `--log` 文件时也写进去）：
-```
-LIST|D|<name>|<size>
-LIST|F|<name>|<size>
-LIST|END|<count>
-PULL|OK|<message>
-PULL|FAIL|<message>
-```
-`--to` 缺省 = `%USERPROFILE%\Desktop\from-harmony`。退出码：成功 0，失败 1。
+- `mark` 是外层 `ChunkType`：`1 = DataStart`（payload 为 8 字节小端文件大小）、`2 = DataChunk`、`3 = DataEnd`。
+- 外层 4 字节长度由 `ProtocolUtil::writeString()` 写，故大端；内层 `transferId` 与 8 字节大小头是小端（`FileChunk.cpp:19`、`FileChunk.h:26-36`）。
+- 单块上限 `s_fileChunkPayloadSize = 512 * 1024`（`FileChunk.h:50`），因为外层走 `%s` 受限 1 MB，超限会让 `ProtocolUtil::readf()` 抛 `BadClientException` 断链；接收侧对超 512 KB 的块打警告（鸿蒙 `deskflow_client.cpp:803`）。
+- 文件大小上限 `s_fileChunkMaxFileSize = 100 GiB`（`FileChunk.h:53`），服务端另有单文件 200 MB 的实用上限（`Server::handleFileSendRequest`，`Server.cpp` 内以 `200LL * 1024 * 1024` 判断）。
 
-> **注意**：`Console.Out` 在被重定向时会用系统 ANSI 代码页（简体中文系统 = GBK）编码，而调用方通常按 UTF-8 读，中文会乱码。`Program.cs` 用 `AttachParentProcess()` 在重定向时把 `Console.Out` / `Console.Error` 换成无 BOM 的 UTF-8 `StreamWriter` 解决。
+`DDRG` 先于 `DFTR` 到达，格式 `kMsgDDragInfo = "DDRG%2i%s"`（`ProtocolTypes.cpp:47-48`），`fileCount` 2 字节大端 + NUL 分隔、逐项 NUL 结尾的文件名列表（`ClientProxy1_5::sendDragInfo`，`ClientProxy1_5.cpp:46-59`）。服务端在 `Server::handleFileSendRequest` 里先写完整 DDRG，再为每个文件分配递增 `transferId` 并 `StreamChunker::sendFile()`；单条 `fileTransferProgress` 在每次排队后发出（`Server.cpp:2119-2141`）。发送端 `ClientProxy1_5::fileChunkSending` 只补外层 `mark`（`:61-73`），收端 `fileChunkReceived`/`dragInfoReceived`（`:88-145`）解析后投 `FileChunkReceived`/`FileDragInfoReceived` 事件。
 
----
+鸿蒙接收：`DeskflowClient::handleMessage` 的 `"DFTR"`/`"DDRG"` 分支（`deskflow_client.cpp:1284/1294`）→ `handleFileTransfer()`（`:705`）按 transferId 建 `ifstream`，校验 `expectedSize`、累计 `receivedSize`、`DataEnd` 时核对大小并 `finishFileTransfer()`（`:624-651`）；`handleDragInfo()`（`:656`）把 DDRG 文件名清洗后入队，DataStart 时弹一个配对，队列空则退化 `unnamed_<id>.bin`。落盘目录 `kDefaultFileSaveDir = "/data/storage/el2/base/haps/entry/files/Deskflow"`（`:233`）。
 
-# 接收方向：鸿蒙 → Windows
+方向：DFTR 当前由 core（server）→ 鸿蒙客户端，GUI 的「经 KVM 发送」即走此路（`FileTransferPage.cpp:819`）；反向 KVM 上传（设备→PC）未在两端找到对称实现（待核实）。
 
-## 已实测的设备行为（全部真机跑过，勿凭猜）
+## 3 键鼠注入
 
-| 行为 | 实测结果 |
-|---|---|
-| `hdc file recv <远程文件> <本地目录>` | 落到 `<本地目录>\<原名>`；已存在则**覆盖** |
-| `hdc file recv <远程目录> <本地目录>` | **会嵌套**，落到 `<本地目录>\<目录名>\**` |
-| 目标本地目录不存在 | 单文件情况下会把「目录」当文件名用（写成同名文件）⇒ **本地目录必须先建好** |
-| 远程路径含中文/空格 | 正常，两端都无损 |
-| 进度轮询 | 传输中并发读**本地文件大小**单调递增（60MB 实测 9.2M→19.2M→…→62.9M）⇒ 真进度可行 |
-| 成功判定 | stdout 含 `FileTransfer finish, Size:N, File count = N`；**失败时退出码也可能是 0** |
-| 列目录 | `find '<dir>' -mindepth 1 -maxdepth 1 -type f -printf '%s\t%f\n'` 可用；`-type d -printf '%f\n'` 可用 |
-| `-printf %y` | **不支持**（报 `find: bad -printf %y`），判类型只能分两次调用 `-type f` / `-type d` |
-| `-printf %T*` 时间 | 同 `%y` 一样不可靠，**不要用时间** |
-| 目录总大小 | 不要用 `du -sb`（含目录 inode 与块对齐，8 字节目录报 6888）；改 `find <dir> -type f -printf '%s\n' \| awk '{s+=$1} END {print s+0}'` |
-| 隐藏文件 | `find` 默认包含，`ls` 默认不含 ⇒ 列表用 `find` |
-| 远程命令里的引号 | `hdc shell` 用**一对双引号**包裹整条命令，命令内部再出现双引号会提前闭合外层 ⇒ 设备端只跑无引号命令，复杂逻辑放 C# 侧 |
+服务端把事件编码成 4 字符消息码（`deskflow/src/lib/deskflow/ProtocolTypes.h`），鸿蒙 `DeskflowClient::handleMessage`（`deskflow_client.cpp:1012`）逐个消费：
 
-## 新增公开 API（`src/HdcCore.cs`）
+| 消息 | 语义 | 鸿蒙处理位置 | 注入调用 |
+|---|---|---|---|
+| `CINN` | 进入本屏：x,y,seq,mask；x=y=-1 仅切修饰键 | `:1029` | 钳位后 `injectMouseMove` + `syncModifiers` |
+| `COUT` | 离开本屏 | `:1056` | 释放按下的鼠标键 |
+| `DMMV` | 绝对移动 | `:1076` | `fluxClampPointer` 后 `injectMouseMove(cx,cy)` |
+| `DMRM` | 相对移动 | `:1088` | 当前指针 + delta 后钳位 |
+| `DMDN` / `DMUP` | 按下/抬起，只带 button | `:1100` / `:1109` | `injectMouseButton(button, true/false)` |
+| `DMWM` | 滚轮 ±120/格 | `:1118` | `injectMouseWheel` |
+| `DKDN` / `DKUP` | 键按下/抬起：id,mask,button | `:1126` / `:1139` | `syncModifiers` + `injectKeyEvent` |
+| `DKRP` / `DKDL` | 重复键 / 带语言 | `:1152` / `:1166` | 同上 |
+| `DSOP` | 握手完成 | `:1207` | 进入 runtime |
 
-```csharp
-public class RemoteItem
-{
-    public string Name;       // 纯文件名
-    public string FullPath;   // 远程绝对路径
-    public bool IsDir;
-    public long Size;         // 目录给递归字节数，失败给 0
-}
+注入实现落在 `deskflow_client.cpp:1477-1645`：`injectMouseMove`、`injectMouseButton`、`injectMouseWheel` 调 `OH_Input_InjectMouseEventGlobal(ev)`，`injectKeyEvent` 调 `OH_Input_InjectKeyEvent(ke)`。三类硬约束：
 
-public static class HdcCore
-{
-    // 已有的直接用，不要重复实现
-    public static DeviceInfo ResolveDevice();          // 抛 TransferException
-    public static string HdcPath;
-    public static string BaseDir;
-    public static string FormatBytes(long b);
-    public static string[] RemoteRoots;                // 六个标准目录绝对路径
+1. **坐标钳制**：`OH_Input_InjectMouseEventGlobal` 把坐标 0 视为无效（返回 401，整条事件丢弃），因此 MOVE/BUTTON 注入前都钳到 `[1, W-1] / [1, H-1]`（`fluxClampPointer`，`:1479` 注释；CINN/DMMV/DMRM 存指针前也钳）。
+2. **`actionTime = -1`**：所有注入事件的 `actionTime` 都传 -1（`injectMouseMove` `:1504`、`injectMouseButton` `:1556`），项目实机结论是走 `GetSysClockTime()` 基准；SDK 本身只把它定义为开机微秒数。
+3. **修饰键按位同步**：`syncModifiers(mask)`（`:1364`）遍历 Shift/Control/Alt/Meta/Super/AltGr 注入修饰键 DOWN/UP；`DKDN/DKUP/DKRP/DKDL` 的 id 是 `int16_t`，必须 `static_cast<uint16_t>(id)` 再查 `m_keyStates`，否则 `0xEFE1` 符号扩展成 `0xFFFFEFE1` 与 `syncModifiers` 的键重复，产生 Shift 双注入（四处 `:1132/1145/1159/1173` 已是 `uint16_t`）。
 
-    // 接收方向
-    public static RemoteItem[] ListRemote(string remoteDir);
-    public static long RemoteDirSize(string remoteDir);           // 失败返回 0
-    public static TransferResult Pull(string[] remotePaths, string localDir,
-                                      Action<long, long> onProgress,
-                                      Action<string> onLog);
-}
-```
+401 时的自愈：`recoverInjectionPermission()`（`:1408`）重新申请注入授权；连续 201/401 的日志由 `noteInjectDenied()` 做 5 秒节流（`:1389-1406`），避免熄屏时逐帧刷屏。
 
-`Pull` 语义：
-- `localDir` 不存在则自动逐级 `Directory.CreateDirectory`。
-- 每个条目先 recv 到 `<localDir>\.htmp\`，成功后移到 `<localDir>\<name>`（已存在则先删），失败则保留 tmp 供排查。
-- `onProgress(done, total)`：单文件 `total` = 远程文件大小，`done` = 本地已落盘字节；
-  目录 `total` 为估算值，`done` = tmp 内递归累计，**两者任一为 0 则调用方按不确定进度处理**。
-- `TransferResult.Message` 与发送方向同风格，例如
-  `已成功收到桌面：3 项，23.3 KB，耗时 0.4 秒（58.2 KB/s）`。
+## 4 剪贴板
 
-## 界面实现要点（`src/MainForm.cs`）
+消息码 `CCLP`（声明所有权）与 `DCLP`（内容），`ProtocolTypes.cpp:21/44`。容器是 `IClipboard` 的 marshal 格式（`deskflow/src/lib/deskflow/IClipboard.cpp:74-119`）：`numFormats(4,BE) | format(4,BE) | size(4,BE) | data`；鸿蒙 `marshalText()` 同构（`deskflow_client.cpp:437-453`，numFormats=1、format=0、4 字节大端长度）。
 
-窗口是 **TabControl 两页**，公共的日志框 / 进度条 / 状态标签放在 Tab 下面共享：
+流程：Windows 端 `StreamChunker::sendClipboard()` 先发 `DataStart`（ASCII 十进制总长）再按 `512 KB` 分块（`StreamChunker.cpp:17`），mark 1/2/3 与 DFTR 同义；上限由 `Settings::Server::ClipboardSize`（`Settings.cpp:387`）默认 3 MiB 控制。鸿蒙收 `DCLP` 在 `:1217-1281` 组装后 `unmarshalText()` 并回调 ArkTS 写系统剪贴板；上传方向 `pushClipboard()`（`:552`）先 `grabClipboard()` 发 `CCLP` 再分块 `sendClipboard()`（`:490`）。
 
-- **第 1 页「发送到鸿蒙」**：`_panelDrop` 拖拽区 / `_lstFiles` 待发送列表 / 四个按钮。
-- **第 2 页「从鸿蒙接收」**：
-  - `_cmbRemoteDir`（DropDownList，六项：桌面 / 下载 / 文档 / 图片 / 视频 / 音乐，选中即刷新）
-  - `_btnRefresh` 刷新
-  - `_lvRemote`（`View.Details`，列：类型 / 名称 / 大小）
-  - `_lblLocalDir`（显示当前接收目录）+ `_btnOpenLocal`（打开接收文件夹）
-  - `_btnPull` / `_btnPullAll`
-- 列表刷新走后台线程（`new Thread(delegate(){...})`，`IsBackground=true`），**不要 async/await**。
-- 跨线程 UI 更新一律用 `UiInvoke`，内部带 `IsDisposed` 守卫。
-- 进度：`onProgress(done,total)` 里 `total > 0` 走确定进度，`total == 0` 走 Marquee。
-- 布局全部手算 `SetBounds`（`LayoutChildren()` → `PageArea()` → `LayoutSendPage()` / `LayoutRecvPage()`），不用 Dock/Anchor。
-- 列表与日志之间是一条可上下拖动的 `GripBar`，拖动比例只在本次运行内保留。
+- 开关：`Settings::Server::EnableClipboard`（`common/Settings.h:109`，默认 true 在 `:373` 起的 `m_defaultTrueValues` 列表 `:380`）；安装脚本曾写死 `enableClipboard=false`，现应保持 true，否则 `Server.cpp:471/501/1172` 三处早退导致双向都不通。
+- 🔴 系统边界：鸿蒙普通应用不能声明 `ohos.permission.READ_PASTEBOARD`（声明即安装失败 9568289），因此**鸿蒙 → Windows 必须用户点一次界面 PasteButton** 取得临时授权；**Windows → 鸿蒙**可自动。这是权限模型，不是代码缺陷。
 
-## UI 技术硬性要求
+## 5 连接与保活
 
-- **ISO 兼容 C# 5**，见文首约束。
-- **DPI 感知必须声明**（`res/app.manifest` 里 `dpiAware=true`）。原因：系统缩放 150%（`AppliedDPI=144`）时，没有声明的进程会被 Windows 把整个窗口位图拉伸 1.5 倍，**所有文字发虚**。
-- 声明 DPI 感知后**不能再用固定像素**，所有尺寸/字号都要过 `Fluent.S(px)`。`Fluent.InitDpi()` 在 `Program.Main` 里通过 `Graphics.FromHwnd(IntPtr.Zero).DpiX / 96f` 算出缩放系数。
-- 绘制类控件（`FluentTabs`、`StatusPill`、`GripBar`、`FlatProgress`、`FluentButton`）全部自行 `OnPaint`，不依赖系统主题，深色/浅色系统主题下表现一致。
+- 传输面：服务端监听 `0.0.0.0:24800`，鸿蒙客户端拨 `127.0.0.1:24800`（README 连接步骤）。USB 场景下由 PC 侧 `hdc rport tcp:24800 tcp:24800` 建反向隧道，设备侧连本地回环即进 PC；隧道是瞬态的，设备重新枚举/休眠/hdc server 重启即丢。
+- `scripts/flux-watchdog.ps1`（294 行）每 20 s 做两件事：保证 `flux.exe` 在跑且 24800 有监听；保证 hdc 反向隧道存在（`rport`，`:221`）。另外维护开机自启快捷方式（`Repair-Autostart`，`:41`）。
+- 自愈：server 模式下连续 3 轮「进程在跑但不监听」→ 杀 `flux-core`/`flux` 并重启 GUI；重启前把 conf 的 `startCoreWithGui=false` 修回 true（否则新 GUI 仍跳过 `startCore()`）；每次登录最多救一次、30 分钟冷却（`:113-198`）。
+- 开机自连：**每个设备开机只拉起一次**承载 Ability。用 `uptime -s`（`:232`）与状态文件比对，容差 120 s 消除相邻秒抖动；确认新开机才 `aa start -a BackGroundAbility -b com.deskflow.ohospoc --ps ...`（`:273`），锁屏错误 `10106102` 只记日志保持 pending。
+- **watchdog 不做**：不周期性 `aa start`、不 `power-shell wakeup`、不轮询设备（文件头 `:1-12` 与 `:206` 明示）。周期性启动会把用户最小化的设备窗口弹回前台；唤醒设备只在 `flux.exe` 收到系统恢复消息时由 `MainWindow::wakeRemoteScreen()` 一次性触发。
+- `Settings::Gui::AutoStartCore`（键 `gui/startCoreWithGui`，`Settings.h:77`）**是纯用户偏好**，唯一读取点 `MainWindow.cpp:817-820`；运行期不得回写（历史 bug：`closeEvent` 把「上次 core 是否在跑」写进该键，导致重启后 core 永不启动、24800 永不监听）。默认 false（`Settings.h:345`），安装包写 true。
 
----
+## 6 端口 / 路径 / 常量
 
-# 公开 API 契约（签名不可改）
+| 常量 | 值 | 位置 |
+|---|---|---|
+| 键鼠/DFTR TCP 端口 | `24800` | README 连接步骤；watchdog `$Port`（`:26`） |
+| IPC 管道名 | `flux-core`（`\\.\pipe\flux-core`） | `Constants.h.in:24` |
+| 命令/事件 | `sendFiles=`、`fileTransferProgress=`、`stop` | `CoreIpcClient.cpp:39`、`CoreIpcServer.cpp:33-47` |
+| DFTR 单块 | `512 KB` | `FileChunk.h:50` |
+| DFTR 单文件实用上限 | `200 MB` | `Server::handleFileSendRequest` |
+| 剪贴板上限 | `3 MiB`（默认） | `Settings.cpp:387` |
+| 剪贴板分块 | `512 KB` | `StreamChunker.cpp:17`；鸿蒙 `deskflow_client.cpp:506` |
+| 鸿蒙文件落盘 | `/data/storage/el2/base/haps/entry/files/Deskflow` | `deskflow_client.cpp:233` |
+| 设备侧文档目录 | `/storage/media/100/local/files/Docs/Desktop/...` | GUI 远程浏览截图与传输日志 |
+| watchdog 互斥体 | `Global\FluxWatchdog2` | `flux-watchdog.ps1:19` |
+| watchdog 状态文件 | `_flux_upload\flux-watchdog-device.txt` | `flux-watchdog.ps1:30` |
+| 鸿蒙 bundle / Ability | `com.deskflow.ohospoc` / `BackGroundAbility` | `AppScope/app.json5:17`、`module.json5` |
 
-```csharp
-namespace Lingxi
-{
-    public class DeviceInfo
-    {
-        public string Serial;       // 例 "ABCDEF0123456789"
-        public bool IsUsb;
-        public override string ToString(); // 确切格式："鸿蒙设备 (USB) <serial>"
-                                          // 网络设备时为 "鸿蒙设备 (网络) <serial>"
-    }
+## 7 数据流（一页图）
 
-    public class TransferResult
-    {
-        public bool Success;
-        public string Message;      // 失败原因或成功摘要，可直接显示给用户
-        public int FileCount;
-        public long TotalBytes;     // 本次传输的本地总字节数
-        public long ElapsedMs;
-    }
-
-    public class TransferException : System.Exception
-    {
-        public TransferException(string message);
-    }
-
-    public static class HdcCore
-    {
-        // 可写目标目录常量
-        public const string RemoteDesktop  = "/storage/media/100/local/files/Docs/Desktop";
-        public const string RemoteDownload = "/storage/media/100/local/files/Docs/Download";
-
-        // exe 所在目录
-        public static string BaseDir { get; }
-        // 解析出来的 hdc.exe 完整路径（多路径查找）
-        public static string HdcPath { get; }
-
-        // 枚举在线设备；无设备返回空数组（不抛异常）
-        public static DeviceInfo[] ListDevices();
-
-        // 取第一个 USB 设备；没有则取第一个任意设备；都没有抛 TransferException。
-        // hdc.exe 缺失时也抛 TransferException，消息里明确写「缺少 hdc.exe」，
-        // 以此与「设备未连接」区分（UI 直接把 ex.Message 显示出来即可）。
-        public static DeviceInfo ResolveDevice();
-
-        // 传一批文件/目录到 remoteDir。
-        //   paths      本地路径数组（文件或目录混合）
-        //   remoteDir  远程目标目录，用上面的常量
-        //   onProgress 可为 null。文件传 determinate 进度：(已传字节, 总字节)；
-        //              目录传 indeterminate：(已传字节, 0)，第二个参数传 0 表示不确定。
-        //   onLog      可为 null。收到的 hdc 原始输出行，供界面显示。
-        // 不抛异常（设备掉线等已转成 Success=false 的 TransferResult），
-        // 只有参数非法（空数组、路径不存在）才抛 TransferException。
-        public static TransferResult Send(string[] paths, string remoteDir,
-                                         System.Action<long, long> onProgress,
-                                         System.Action<string> onLog);
-    }
-}
+```mermaid
+flowchart LR
+  subgraph PC["Windows"]
+    GUI["flux.exe<br/>MainWindow / FileTransferPage"]
+    DAEMON["flux-daemon.exe<br/>UAC 安全桌面提权"]
+    CORE["flux-core.exe<br/>Server / Client"]
+    HDC["hdc.exe<br/>file send / recv"]
+  end
+  subgraph DEV["HarmonyOS 设备"]
+    AB["BackGroundAbility<br/>ArkTS 承载进程"]
+    CLIENT["DeskflowClient<br/>socket + 协议"]
+    INJ["OH_Input_Inject*"]
+    FS["/storage/media/100/local/files/Docs"]
+    CLIP["系统剪贴板"]
+  end
+  GUI -- "IPC 管道 flux-core<br/>sendFiles= / fileTransferProgress=" --> CORE
+  GUI -. "Service 模式" .-> DAEMON
+  DAEMON -- "拉起/托管" --> CORE
+  CORE -- "TCP 24800 键鼠 + DFTR" --> CLIENT
+  CLIENT --> INJ
+  CORE -- "DFTR 512KB 分块" --> CLIENT
+  CLIENT --> FS
+  GUI -- "hdc 通道<br/>file send / recv" --> HDC
+  HDC -- "USB" --> FS
+  CLIENT -- "DCLP 下发 / CCLP 上传" --> CLIP
+  WD["scripts/flux-watchdog.ps1"] -. "每 20s 维护监听与 hdc rport 隧道" .-> CORE
+  WD -. "每次设备开机一次 aa start" .-> AB
 ```
 
-## Program.cs 行为
+## 相关文档
 
-- 无参数 → `Application.Run(new MainForm())`（winexe，不弹控制台）。
-- 有参数 → 静默模式：逐个传 `RemoteDesktop`，结束用 `MessageBox` 报结果，供「发送到」右键菜单使用。
-
-## 验收要点（`tests/` 下的脚本自动跑）
-
-发送方向：
-
-1. `Lingxi.exe` 能双击启动，出现窗口，无控制台黑框。
-2. 窗口接受拖拽（至少 1 个文件、含中文名的文件、含空格的路径、一个目录）。
-3. 传完后设备 `Desktop` 目录里出现对应文件（用 `hdc shell ls -l` 核对）。
-4. 传输中进度条有可见变化（非全程 0 后直接 100%）。
-5. 设备拔线时给出明确错误提示，不静默失败、不崩溃。
-6. `run.cmd` 双击能启动 exe。
-
-接收方向：
-
-1. `--list` 能列出桌面目录，输出行格式符合上面契约，至少 1 个 `LIST|F|`。
-2. 造一个远程测试目录含 2 个文件，`--pull --to <临时本地目录>` 后本地出现对应文件，字节数对得上。
-3. 单个远程文件（中文名 + 带空格名）能收到指定本地目录，内容正确。
-4. 远程文件 > 30MB 时能观察到进度或最终 `PULL|OK` 耗时合理，不超时。
-5. `--to` 指向不存在的新目录时自动创建成功。
-6. 拔掉设备 / 传不存在的远程路径时给出 `PULL|FAIL`，退出码 1，不崩溃不卡死。
-7. 清理：删远程测试产物、删本地临时目录。
-
-测试脚本必须**有 UTF-8 BOM 或纯 ASCII**（PS 5.1 按系统代码页解码无 BOM 脚本，中文字面量会静默乱码）。
-
----
-
-# 两个环境坑
-
-## 坑一：目录完整性级别（Low IL）会让 hdc 静默罢工
-
-目录若带 **Low Mandatory Level**（低完整性级别），Windows 对其中任何 exe：
-
-1. **双击一律弹「打开文件 - 安全警告 / 无法验证发布者」**，**与数字签名无关**（实测自签名证书 + 加入 Root/TrustedPublisher 后弹窗照旧；`Get-AuthenticodeSignature` 为 Valid 仍弹）。
-2. **`hdc.exe` 起不来后台服务**：它要写 `%TEMP%\.HDCServer.pid`，Low 进程受 no-write-up 限制写不进去 ⇒ `hdc list targets` 返回**空、退出码 0、零报错**，程序只会显示「未找到鸿蒙设备」。
-3. **`hdc file recv` 写不了工作区外任何目录**（`[Fail]Error opening file: operation not permitted`）。
-
-对照实验（同一 exe 复制到不同目录，explorer 双击，EnumWindows 数 `#32770`）：
-- `%USERPROFILE%\Desktop\` / 其下新建子目录 / `Documents\` / `C:\` → 不弹
-- Low IL 树内任意位置 → 0.5–1s 内必弹
-- 把文件 `icacls /setintegritylevel Medium` → 不弹；再改回 Low → 又弹
-
-**修法**：
-```
-icacls "<目录>" /setintegritylevel "(OI)(CI)Medium"
-```
-目录改了之后，树内所有对象继承为 Medium（实测 60998 个对象，0 个残留 Low）；之后 csc 重新编译出来的新 exe 自动继承 Medium，无需单独处理。签不签名与本问题无关。
-
-判断命令：`icacls "<目录>" | findstr Mandatory`。
-
-排查此问题的可复用探针写法（PS 5.1 注意）：
-- 必须**纯 ASCII**，否则无 BOM 的 .ps1 被按系统代码页解码导致中文静默乱码。
-- 判弹窗用 `EnumWindows` + `GetClassNameW == "#32770"` + `IsWindowVisible`，不要用中文字面量做 `FindWindow`。
-- 判「程序真的起来了」用 `Get-Process | Where-Object { $_.Path -eq $exe }`。
-
-## 坑二：图标缓存与快捷方式
-
-换图标后桌面仍显示旧图标时，按序排查：
-1. `Icon.ExtractAssociatedIcon(exe)` / `SHGetFileInfo` 确认 exe 内图标是对的 → 说明问题在缓存。
-2. `%LOCALAPPDATA%\Microsoft\Windows\Explorer` 下的 `iconcache_*.db`、`thumbcache_*.db` 时间戳是否比新 exe 旧。
-3. 快捷方式的 `IconLocation` 若写成 `<exe>,0`，explorer 对「exe 内图标索引」的缓存最难失效 ⇒ 改成独立 `.ico` 文件的绝对路径。
-
-完整修法：删快捷方式重建（`IconLocation` 指向 `res\app.ico`）→ `Stop-Process -Name explorer -Force` → 删 `iconcache_*` 与 `thumbcache_*` → 重启 explorer。
-注意 `Get-ChildItem -Include 'iconcache*'` 不带 `-Recurse` 或通配符路径不生效，要用 `-Path $dir -Filter 'iconcache*'`。
+- [构建与打包](BUILD.md)
+- [踩坑与实测结论](PITFALLS.md)
+- [项目说明与连接步骤](../README.md)

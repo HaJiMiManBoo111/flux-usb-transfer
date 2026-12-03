@@ -1,5 +1,5 @@
 # ===========================================================================
-#  flux 1.27.0-flux  --  repeatable portable packaging
+#  flux 1.27.1-flux  --  repeatable portable packaging
 #  Invoked by scripts\package.cmd. Pure ASCII on purpose: PowerShell 5.1
 #  reads a BOM-less UTF-8 .ps1 as ANSI, which would garble non-ASCII text.
 #
@@ -27,10 +27,10 @@ $OsslBin = Join-Path $Root 'tools\openssl\Library\bin'
 $SrcDocs = Join-Path $Root 'deskflow\docs'
 $SrcLic  = Join-Path $Root 'deskflow\LICENSE'
 $SrcLicEx= Join-Path $Root 'deskflow\LICENSES\LicenseRef-OpenSSL-Exception.txt'
-$Readme  = Join-Path $Root 'README-dist.md'
+$Readme  = Join-Path $Root 'README.md'
 $TmpDir  = Join-Path $Root 'tmp'
 $SevenZip= 'C:\Program Files\7-Zip\7z.exe'
-$ZipName = 'flux-1.27.0-flux.zip'
+$ZipName = 'flux-1.27.1-flux.zip'
 $Zip     = Join-Path $Dist $ZipName
 
 function Need-File($p) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing file: $p  (build the source first, then re-run this script)" } }
@@ -167,7 +167,17 @@ foreach ($n in @('Readme.md','HelpMain.md','Configuration.md','Issues.md','Secur
 }
 if (Test-Path -LiteralPath $SrcLic)   { Copy-Item -LiteralPath $SrcLic   -Destination (Join-Path $Dist 'LICENSE') -Force }
 if (Test-Path -LiteralPath $SrcLicEx) { Copy-Item -LiteralPath $SrcLicEx -Destination (Join-Path $Dist 'LICENSE_EXCEPTION') -Force }
-Copy-Item -LiteralPath $Readme -Destination (Join-Path $Dist 'README-dist.md') -Force
+Copy-Item -LiteralPath $Readme -Destination (Join-Path $Dist 'README.md') -Force
+
+# 3.6b runtime scripts shipped with the portable build: the watchdog keeps the
+#      reverse tunnel and the core alive, and install-autostart.ps1 registers it.
+$ScriptsSrc = Join-Path $Root 'scripts'
+$ScriptsDst = Join-Path $Dist 'scripts'
+New-Item -ItemType Directory -Path $ScriptsDst -Force | Out-Null
+foreach ($n in @('flux-watchdog.ps1','install-autostart.ps1')) {
+    $p = Join-Path $ScriptsSrc $n
+    if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $ScriptsDst $n) -Force }
+}
 
 # 3.7 portable settings. Upstream enables portable mode when
 #     <exeDir>\settings\Flux.conf exists (Settings.cpp:511-515, 435-438),
@@ -190,7 +200,7 @@ function Check-Version($exePath, $label) {
     Write-Host "---- $label : $(Split-Path -Leaf $exePath) --version  (exit=$rc) ----"
     Write-Host $out.TrimEnd()
     if ($rc -ne 0)                 { throw "$label --version exit code $rc (dist not self-contained?)" }
-    if ($out -notmatch '1\.27\.0') { throw "$label --version output lacks version 1.27.0" }
+    if ($out -notmatch '1\.27\.1') { throw "$label --version output lacks version 1.27.1" }
 }
 Check-Version (Join-Path $Dist 'flux.exe')      'flux.exe'
 Check-Version (Join-Path $Dist 'flux-core.exe') 'flux-core.exe'

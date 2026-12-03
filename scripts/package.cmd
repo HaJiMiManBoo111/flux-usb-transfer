@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem flux 1.27.0-flux packaging entry (idempotent).
+rem flux 1.27.1-flux packaging entry (idempotent).
 rem Package only; never runs build.cmd / configure.cmd / cmake --build.
 rem TMP/TEMP point at <root>\tmp (same fix as build.cmd for windeployqt).
 rem Deliberately does NOT add Qt/OpenSSL bin to PATH, so the --version

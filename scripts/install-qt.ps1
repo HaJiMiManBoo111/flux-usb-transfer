@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Continue'
-$root = 'C:\Users\Administrator\Desktop\Quick\deskflow-lingxi'
+$root = Split-Path -Parent $PSScriptRoot
 $log  = Join-Path $root 'logs\install-qt.log'
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'logs') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $root 'tools\Qt') | Out-Null

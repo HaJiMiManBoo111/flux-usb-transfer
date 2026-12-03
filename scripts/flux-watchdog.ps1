@@ -19,15 +19,21 @@ $created = $false
 $mutex = New-Object System.Threading.Mutex($true, 'Global\FluxWatchdog2', [ref]$created)
 if (-not $created) { Write-Output 'watchdog already running'; exit 0 }
 
-$Dir     = 'C:\Users\Administrator\AppData\Local\Programs\Flux'
+$Dir     = Join-Path $env:LOCALAPPDATA 'Programs\Flux'
+if (-not (Test-Path -LiteralPath (Join-Path $Dir 'flux.exe'))) {
+    $Dir = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist'
+}
 $Exe     = Join-Path $Dir 'flux.exe'
 $Hdc     = 'C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
-$Log     = 'C:\Users\Administrator\Desktop\Quick\_flux_upload\flux-watchdog.log'
+if ($env:FLUX_HDC) { $Hdc = $env:FLUX_HDC }
+$StateDir = Join-Path (Split-Path -Parent $PSScriptRoot) '_flux_upload'
+if (-not (Test-Path -LiteralPath $StateDir)) { New-Item -ItemType Directory -Path $StateDir -Force | Out-Null }
+$Log     = Join-Path $StateDir 'flux-watchdog.log'
 $Port    = 24800
 $Bundle  = 'com.deskflow.ohospoc'
 $Ability = 'BackGroundAbility'
 $ScreenName = 'HarmonyPC'
-$StateFile  = 'C:\Users\Administrator\Desktop\Quick\_flux_upload\flux-watchdog-device.txt'
+$StateFile  = Join-Path $StateDir 'flux-watchdog-device.txt'
 $launchPending = $false
 $launchDeadline = Get-Date
 $launchTries = 0
@@ -47,7 +53,7 @@ function Repair-Autostart {
         if (-not (Test-Path -LiteralPath $startup)) { return }
         $vbs = Join-Path $startup 'FluxAutoStart.vbs'
         if (Test-Path -LiteralPath $vbs) { return }
-        $canon = 'C:\Users\Administrator\Desktop\Quick\deskflow-lingxi\scripts\flux-watchdog.ps1'
+        $canon = $PSCommandPath
         $lines = @(
             "' Flux logon autostart - single entry. Launches the persistent watchdog.",
             'Option Explicit',
@@ -56,7 +62,7 @@ function Repair-Autostart {
             'Set fso = CreateObject("Scripting.FileSystemObject")',
             ('ps1 = "' + $canon + '"'),
             'If Not fso.FileExists(ps1) Then',
-            '    ps1 = "C:\Users\Administrator\Desktop\Quick\_flux_upload\flux-watchdog.ps1"',
+            ('    ps1 = "' + (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\flux-watchdog.ps1') + '"'),
             'End If',
             'If fso.FileExists(ps1) Then',
             '    cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & ps1 & """"',

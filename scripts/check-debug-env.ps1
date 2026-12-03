@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'SilentlyContinue'
-$Root = 'C:\Users\Administrator\Desktop\Quick\deskflow-lingxi'
+$Root = Split-Path -Parent $PSScriptRoot
 $Install = Join-Path $env:LOCALAPPDATA 'Programs\Flux'
 $Hdc = 'C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe'
 
@@ -51,7 +51,7 @@ if (Test-Path $Hdc) {
 }
 
 Write-Output '=== harmony helper scripts on disk ==='
-Get-ChildItem 'C:\Users\Administrator\Desktop\Quick' -Recurse -File -Include '*.ps1','*.bat' -ErrorAction SilentlyContinue |
+Get-ChildItem $Root -Recurse -File -Include '*.ps1','*.bat' -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match 'harmony|autostart|authclick|build-and-install' } |
     ForEach-Object { Write-Output ('SCRIPT| ' + $_.FullName) }
 

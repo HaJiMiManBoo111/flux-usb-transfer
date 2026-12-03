@@ -1,227 +1,86 @@
-# 灵犀 / Lingxi
+# Flux
 
-> **HarmonyOS USB Transfer** — transfer files between Windows and HarmonyOS PC over a USB cable (hdc), no LAN required.
+**Windows ↔ 鸿蒙电脑：一套键鼠 + 双向文件传输 + 剪贴板同步，走 USB 数据线，不依赖局域网。**
 
-**Windows ↔ 鸿蒙电脑（HarmonyOS PC）双向传文件工具，走 hdc 数据线，不依赖局域网。**
+Flux 是把 [Deskflow](https://github.com/deskflow/deskflow) 1.27.0（Windows 端 Qt/C++ 键鼠共享）与灵犀（鸿蒙电脑客户端）做**源码级合并**后的产品：一个 Windows 程序加一个鸿蒙应用，插上线就能用一套键鼠操作两块屏，文件双向拖传，剪贴板单向自动同步。
 
-插上数据线，把文件拖进窗口，就传过去了。反向也能浏览鸿蒙目录并拉回来。
-
-![screenshot](docs/screenshot.png)
-
-> 主窗口「发送到鸿蒙」页；右侧「从鸿蒙接收」页可浏览设备目录并拉回文件。
+![Flux 主界面](docs/screenshot.png)
 
 ---
 
-## 为什么做这个
+## 能做什么
 
-**一、鸿蒙在 HDC 调试模式下不暴露 MTP。**
+| 能力 | 说明 |
+|---|---|
+| 一套键鼠控两块屏 | Windows 为主控，光标划到屏幕边就切到鸿蒙屏；键盘、修饰键、滚轮全部透传 |
+| 双向文件传输 | 两条通道：**hdc 通道**（USB 数据线直传，稳定）与 **KVM 通道**（走键鼠同一条连接，拖动即传） |
+| 远程目录浏览 | 在 Windows 里直接浏览鸿蒙的桌面/下载/文档等目录，选中拉回本地 |
+| 剪贴板 | Windows → 鸿蒙自动同步；鸿蒙 → Windows 受系统限制，需在鸿蒙界面上点一次「粘贴」授权 |
+| 开机自启 | Windows 端开机自启并守护连接；鸿蒙端重启后由 PC 侧检测到设备开机后拉起一次 |
 
-把鸿蒙电脑用数据线接到 Windows 上，「此电脑」里不会出现设备图标 —— 因此既看不到手机/电脑里的文件，也不能拖拽复制。这是因为调试模式下的设备只提供 HDC 通道，不挂载媒体传输协议（MTP）。想要传一个文件，只能开 DevEco Studio 或者手敲 hdc 命令。
+## 系统要求
 
-**二、局域网方案在受管理的网络里直接失效。**
+- **Windows 10/11 x64**：无需安装 .NET、无需装 Qt，压缩包自带运行库。
+- **鸿蒙电脑**（HarmonyOS 5 / 6）：需开启开发者模式并允许 USB 调试（hdc）。
+- 数据线一根。同一网段时也可走局域网直连，但 USB 隧道是默认且更稳的路径。
 
-LocalSend 这类工具要求收发双方在同一局域网且能互相直连。校园网和企业网的 AP 普遍开启**客户端隔离**（AP isolation / client isolation），同一 SSID 下的两台设备彼此不可见，服务发现广播收不到、TCP 连接也建不起来。这类方案不是慢，是彻底不通。
+## 安装
 
-灵犀绕开这两点：它走 USB 数据线，用华为自带驱动的 HDC 协议传输，与网络环境无关。实测 **25–31 MB/s**，稳定。
+从 [Releases](https://github.com/HaJiMiManBoo111/flux-usb-transfer/releases) 下载两个附件：
 
----
+1. **`flux-<版本>-flux.zip`** —— Windows 便携版。解压到任意目录，双击 `flux.exe`。想装进系统目录可跑压缩包里的 `install.ps1`（装到 `%LOCALAPPDATA%\Programs\Flux` 并建开始菜单快捷方式）。
+2. **`flux-harmony-<版本>.hap`** —— 鸿蒙端。设备连上电脑后：
 
-## 功能
+   ```bat
+   hdc -t <设备序列号> install -r flux-harmony-<版本>.hap
+   ```
 
-- **发送**：把文件或文件夹拖进窗口，传到鸿蒙的桌面目录。支持一次拖入多项、整个目录递归。
-- **接收**：在第二个标签页里浏览鸿蒙的六个标准目录，勾选后拉取到本地，默认落在 `%USERPROFILE%\Desktop\from-harmony`。
-- **命令行静默传输**：带参数运行时不弹窗，直接把结果打到 stdout，便于脚本和批处理调用。
-- **实时进度**：进度条按**设备侧已落盘字节数**轮询，不是按本地已发送字节估算，进度不会提前跑满。
-- **实时速率**：进度条右侧实时显示当前速度（2 秒滑动窗口，不是全程平均），传输结束时改为显示本次平均速率。
-- **可拖动分栏**：列表与日志之间有分隔条，可以拖动调整高度。
+   `hdc list targets` 可以看到序列号。
 
-界面是自绘的 Fluent 风格：圆角卡片、三态状态胶囊、自绘标签页、Primary/Secondary/Subtle 三种按钮，全部在 150% 等非整数缩放下按 DPI 缩放，文字不糊。
+## 首次连接（四步）
 
----
+1. Windows 端启动 `flux.exe`，模式选「服务器」，端口保持 `24800`，点「启动」。
+2. 数据线连上鸿蒙电脑，确认 `hdc list targets` 能看到设备。
+3. 建反向隧道（Flux 的开机守护会自动做，也可手动）：
 
-## 快速开始
+   ```bat
+   hdc -t <设备序列号> rport tcp:24800 tcp:24800
+   ```
 
-> **不想自己编译？** 到 [Releases](https://github.com/HaJiMiManBoo111/harmonyos-usb-transfer/releases) 下载 `Lingxi-v0.1.1-win-x64.zip`（约 90 KB），解压即用，无需 .NET 安装。里面**不含 `hdc.exe`**，按下面第 1 步自备。
+4. 鸿蒙端打开 Flux，主机填 `127.0.0.1`、端口 `24800`，点「连接」。首次会请求屏幕采集与注入授权，允许即可。
 
-### 1. 准备 `hdc.exe`
-
-程序本身**不打包 `hdc.exe`**（它属于华为 DevEco Studio，跟随其许可分发）。程序按以下顺序查找：
-
-1. **程序同目录的 `hdc.exe`** —— 最省事，便携部署；
-2. 环境变量 **`LINGXI_HDC`** 指向的路径；
-3. **`PATH`** 里的 `hdc.exe`；
-4. **DevEco Studio 默认安装路径**：
-   `%ProgramFiles%\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe`
-
-任选其一即可。最简做法：从 DevEco Studio 安装目录里把 `hdc.exe` 复制到 `Lingxi.exe` 旁边。
-
-### 2. 在鸿蒙侧打开 USB 调试
-
-设置 → 关于本机 → 连点版本号进入开发者模式 → 开发者选项 → 打开「**USB 调试**」。插上线后，设备会弹授权对话框，**点允许**。
-
-只插线不打开调试，`hdc list targets` 是看不到设备的 —— 这是最常见的问题。
-
-### 3. 拖文件
-
-运行 `Lingxi.exe`，把文件或文件夹拖进窗口，点「发送到鸿蒙桌面」。
-
----
-
-## 命令行用法
-
-不带参数运行 = 打开窗口。带参数 = 静默模式，不弹 GUI。
-
-```
-Lingxi.exe                                   打开窗口
-Lingxi.exe <路径> [<路径>...]                静默发送到鸿蒙桌面
-Lingxi.exe --list <远程目录>                 列出远程目录内容
-Lingxi.exe --pull <远程路径...> [--to <本地目录>]
-Lingxi.exe --log <文件>                      把整个过程追加写入该文件
-```
-
-示例：
-
-```bat
-:: 发送一个文件和一个文件夹
-Lingxi.exe "D:\报告.docx" "D:\图片"
-
-:: 列出鸿蒙桌面
-Lingxi.exe --list /storage/media/100/local/files/Docs/Desktop
-
-:: 把鸿蒙的一个目录和一个文件拉回本地
-Lingxi.exe --pull /storage/media/100/local/files/Docs/Download/todo /storage/media/100/local/files/Docs/Desktop/note.txt --to "D:\收件箱"
-
-:: 全程写日志，便于事后排查
-Lingxi.exe --pull /storage/media/100/local/files/Docs/Desktop --to D:\bak --log D:\lingxi.log
-```
-
-stdout 的行格式（同时写进 `--log` 指定的文件）：
-
-```
-LIST|D|<名称>|<大小>
-LIST|F|<名称>|<大小>
-LIST|END|<条目数>
-PULL|OK|<摘要>
-PULL|FAIL|<原因>
-```
-
-退出码：成功 `0`，失败 `1`。
-
-`--to` 缺省为 `%USERPROFILE%\Desktop\from-harmony`，目录不存在会自动逐级创建。
-
----
-
-## 目录说明
-
-```
-.
-├── build.cmd                 一键编译（自动定位 csc.exe）
-├── Lingxi.exe                编译产物（不提交，见 .gitignore）
-├── src/
-│   ├── HdcCore.cs            核心逻辑：定位设备、发送、拉取、列目录、格式化
-│   ├── Program.cs            入口：无参进 GUI，带参走静默模式
-│   ├── MainForm.cs           全部界面：TabControl 两页，手算 SetBounds 布局
-│   └── Fluent.cs             自绘控件库 + DPI 缩放层
-├── res/
-│   ├── app.ico               图标（9 档 16–256）
-│   └── app.manifest          声明 dpiAware=true 与支持 Win8.1/10/11
-├── tests/
-│   ├── verify.ps1            发送方向验收（7 项）
-│   ├── verify-recv.ps1       接收方向验收（8 项）
-│   └── verify-gui2.ps1       拖拽接线与分栏拖动
-├── docs/
-│   ├── BUILD.md              从源码编译的完整步骤
-│   ├── PITFALLS.md           踩坑手册（强烈建议先读）
-│   └── ARCHITECTURE.md       内部接口契约与技术约束
-└── .github/workflows/build.yml  CI：在 windows-latest 上编译
-```
-
-**技术栈**：C# 5 语法 + .NET Framework 4.0 WinForms。用系统自带的
-`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` 直接编译，
-**不需要 Visual Studio，不需要 NuGet**。产物是单文件 `Lingxi.exe`，约 124 KB（实测 124,416 字节）。
-
----
-
-## 从源码构建
-
-双击 `build.cmd` 即可。它自动定位 `csc.exe` 并带上图标与清单资源。
-
-手工编译（在 `src` 目录下执行）：
-
-```bat
-cd src
-"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:../Lingxi.exe /win32icon:../res/app.ico /win32manifest:../res/app.manifest HdcCore.cs Program.cs MainForm.cs Fluent.cs
-```
-
-注意 `build.cmd` 里资源路径是 `%~dp0res\app.ico` —— 资源在 `res/` 子目录，不是根目录。
-
-完整说明、依赖清单与常见编译错误见 [docs/BUILD.md](docs/BUILD.md)。
-
-### 关于 CI
-
-`.github/workflows/build.yml` 在 `windows-latest` 上真跑 `build.cmd`，并额外验两件事：产出的 `Lingxi.exe` 必须大于 100 KB（太小说明资源没嵌进去或编译没真正成功）、二进制里必须能搜到 `dpiAware`（说明 manifest 真的嵌进去了）。
-
-它**不跑** `tests/*.ps1` —— 那三个脚本需要一台连着的鸿蒙真机，CI 里没有。
-
----
-
-## 测试
-
-三个 PowerShell 脚本，全部需要真机（鸿蒙设备已连线并授权调试）：
-
-```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify-recv.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify-gui2.ps1
-```
-
-- `verify.ps1` —— 7 项：exe 存在、`hdc -v`、设备在线、静默传输、远程落盘核对、MessageBox 文案、清理。
-- `verify-recv.ps1` —— 8 项：含中文名、目录递归拉取、覆盖写入、缺文件失败路径等。
-- `verify-gui2.ps1` —— 拖拽接线与分栏拖动。
-
-全部真机跑过：`PASS=7 FAIL=0`、`PASS=8 FAIL=0`。
-
-> PowerShell 5.1 脚本**必须存为 UTF-8 带 BOM**，否则中文字面量会被按 GB2312 解码成乱码且不报错。细节见 [docs/PITFALLS.md](docs/PITFALLS.md)。
-
----
+之后 Windows 端会把这条隧道和连接当成需要长期维持的状态：断了会重连，设备重启了会在设备上线后自动拉起一次鸿蒙端。
 
 ## 已知限制
 
-- **必须打开 USB 调试。** 这是 hdc 能看见设备的前提，没有绕过的办法。
-- **必须解锁屏幕才能看到注入效果。** 文件已经落到设备上了，但鸿蒙侧桌面/文件管理器的界面刷新在锁屏状态下不会即时反映，解锁后才会出现。这不是传输失败。
-- **当前只支持 Windows 侧。** 鸿蒙侧的发送/接收界面不在本项目范围内，本项目只做 Windows 这一端。
-- **依赖 hdc 的可用性。** 程序不内嵌 hdc，找不到就只会提示「缺少 hdc.exe」，不会自己下载。
-- **目录传输会再套一层同名目录。** 这是 hdc 自身的行为（`file send <目录> <父目录>` 会在父目录下新建同名目录），见踩坑手册。
+- **鸿蒙 → Windows 的剪贴板**需要用户手点界面上的「粘贴」按钮。原因是普通应用声明 `ohos.permission.READ_PASTEBOARD` 会导致安装直接失败（错误码 9568289），系统只允许通过临时授权窗口读取剪贴板。
+- **鸿蒙端没有开机广播**：第三方应用拿不到 `BOOT_COMPLETED`，所以「重启后自动连」由 PC 端守护进程检测设备开机时间后拉起一次实现，设备锁屏时会等到解锁。
+- **承载进程靠窗口保活**：鸿蒙端负责维持连接的 Ability 是一个普通 UIAbility（系统没有给后台服务对外开放的启动方式），它的窗口会被立即最小化；系统在极端省电策略下仍可能回收它，此时连接会在设备侧恢复后自动重连。
 
----
+## 仓库结构
 
-## 与同类项目对比
+```
+deskflow/     Windows 端完整源码（Qt 6.8.3 / MSVC / CMake）：GUI、core、协议、注入、传输
+harmony/      鸿蒙端（DevEco / hvigor）：ArkTS 界面 + C++ 协议与注入插件
+scripts/      构建、打包、安装、开机守护脚本
+docs/         架构、构建、踩坑记录
+```
 
-- **ECHO** 是一个 HDC 的图形界面外壳，用来跑 hdc 命令，**本身不带文件传输功能**。
-- **LocalSend** 不支持鸿蒙电脑，且依赖局域网直连 —— 在开启 AP 客户端隔离的校园网/企业网里直接失效。
+- 架构与协议：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 从源码构建：[docs/BUILD.md](docs/BUILD.md)
+- 踩过的坑（含实测数字）：[docs/PITFALLS.md](docs/PITFALLS.md)
+- 更新记录：[CHANGELOG.md](CHANGELOG.md)
 
-灵犀只做一件事：在 Windows 和鸿蒙电脑之间可靠地双向传文件，用的还是那根数据线。
+## 参与
 
----
+Issue / PR 都欢迎，尤其是这些方向：鸿蒙端后台保活、剪贴板反向同步的系统级方案、多设备同时连接。提 PR 前请先看 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可
 
-[MIT](LICENSE) © 2026 Lingxi contributors
+Flux 继承上游 Deskflow 的 **GPL-2.0**（含 OpenSSL 链接例外），见 [LICENSE](LICENSE) 与 [LICENSE-EXCEPTION](LICENSE-EXCEPTION)。
 
----
+上游与协议来源：
 
-## English summary
-
-**Lingxi** is a two-way file transfer tool for Windows ↔ HarmonyOS PC over a USB cable, built on Huawei's `hdc` protocol. It requires no local network.
-
-It exists because HarmonyOS devices in HDC debug mode do not expose MTP — they never appear under "This PC" in Windows Explorer, so drag-and-drop is impossible. LAN-based tools such as LocalSend are equally unusable on campus or corporate networks where AP client isolation prevents peer-to-peer connections. Lingxi sidesteps both problems by transferring over USB, measured at a stable 25–31 MB/s.
-
-Written in C# 5 against .NET Framework 4.0 WinForms and compiled with the `csc.exe` that ships with Windows — no Visual Studio, no NuGet, a single 124,416-byte `Lingxi.exe`.
-
-Features: drag-and-drop file and folder upload to the HarmonyOS desktop, remote directory browsing and pull, a scriptable silent command-line mode (`--list`, `--pull`, `--log`), progress reported from bytes actually committed on the device, and average transfer speed on completion.
-
-`hdc.exe` is **not** bundled. Lingxi looks for it in the application folder, then `LINGXI_HDC`, then `PATH`, then the default DevEco Studio install location. USB debugging must be enabled and authorized on the HarmonyOS device; the screen must be unlocked for injected files to appear.
-
-Build by running `build.cmd`, or see [docs/BUILD.md](docs/BUILD.md). Before contributing, read [docs/PITFALLS.md](docs/PITFALLS.md) — it documents several silent-failure modes, including a directory integrity-level issue that makes `hdc` return an empty device list with exit code 0.
-
-Licensed under the MIT License.
+- [Deskflow](https://github.com/deskflow/deskflow) —— Windows 端基础，键鼠共享与 Barrier/Synergy 协议实现
+- [Synergy](https://symless.com/synergy) / [Barrier](https://github.com/debauchee/barrier) —— 协议血统
+- 鸿蒙端基于 OpenHarmony NDK 的 `OH_Input` 注入接口

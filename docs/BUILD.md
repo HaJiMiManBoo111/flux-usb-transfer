@@ -1,217 +1,196 @@
-# 从源码构建
+# 从源码构建 Flux
 
-本项目刻意做得很朴素：没有解决方案文件、没有项目文件、没有 NuGet 包、不依赖 Visual Studio。全部构建就是一个 `csc.exe` 命令行。
+Flux = Deskflow 1.27.0（Windows，Qt 6.8.3 / C++20 / CMake）与灵犀（鸿蒙，ArkTS/C++）源码级合并。本文只写**仓库脚本当前真实执行**的路径；版本号以 `deskflow/CMakeLists.txt` 和 `scripts/package.ps1` 为准（当前 **1.27.1**）。
 
----
+> 路径陷阱（先读）：`scripts\configure.cmd`、`scripts\build.cmd`、`scripts\install-qt.ps1` 把 `ROOT` 写死为
+> `C:\Users\Administrator\Desktop\Quick\deskflow-lingxi`。仓库不在该路径时，前两个脚本仍会去构建那个目录。
+> `scripts\package.cmd`（`%~dp0..`）和 `scripts\install.ps1`（`$PSScriptRoot` 的父目录）按脚本位置定位，任意路径可用；`package.ps1` 本身不解析路径，必须由 `package.cmd` 或仓库根目录调用。下文统一按写死路径给命令。
 
-## 依赖
+## 1. 环境前置
 
-| 依赖 | 要求 | 说明 |
+### Windows 端
+
+| 组件 | 版本 / 位置 | 说明 |
 |---|---|---|
-| 操作系统 | Windows | WinForms，无跨平台可能 |
-| 编译器 | .NET Framework 4.0 的 `csc.exe` | **Windows 10 / 11 系统自带，无需另装** |
-| `hdc.exe` | 可选 | **仅运行程序时需要，编译不需要** |
-| Visual Studio | 不需要 | |
-| NuGet | 不需要 | 零第三方依赖 |
+| Visual Studio 2022 | Community，MSVC 14.44（cl 19.44.35228.0） | `configure.cmd`/`build.cmd` 调用 `VC\Auxiliary\Build\vcvars64.bat` |
+| Windows SDK | 10.0.26100 | CMake 自动选中；`rc.exe` 随 SDK |
+| CMake | 4.4.3，在 `PATH` 上 | 脚本里的 `tools\cmake\bin\cmake.exe` 实际不存在，靠 PATH |
+| Qt | 6.8.3，`tools\Qt\6.8.3\msvc2022_64` | 只需 `qtbase`、`qtsvg`、`icu`（`install-qt.ps1` 原样） |
+| OpenSSL | 3.6.5，`tools\openssl\Library` | 来自 conda-forge 包，含头文件与 `libcrypto-3-x64.dll`/`libssl-3-x64.dll` |
+| 7-Zip | `C:\Program Files\7-Zip\7z.exe` | `package.ps1` 与 `install.ps1` 硬依赖 |
+| Python | 3.x（aqt 需单独 `pip install aqtinstall`；`fetch-openssl.py` 用 3.14 的 `compression.zstd`） | 只用于一次性拉依赖 |
 
-### 关于编译器
+### 鸿蒙端
 
-`csc.exe` 是 .NET Framework 自带的 C# 编译器，路径固定：
-
-```
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe      (64 位)
-C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe        (32 位)
-```
-
-`build.cmd` 会先找 64 位那个，找不到再退回 32 位。Windows 10/11 默认都带着，**不需要安装任何 SDK**。
-
-需要引用的框架程序集只有两个，同样系统自带：
-
-```
-System.Windows.Forms.dll
-System.Drawing.dll
-```
-
-### 关于 hdc.exe（三种获取方式）
-
-编译**不需要** `hdc.exe`，但运行需要。程序自己按以下顺序查找（见 `src/HdcCore.cs` 的 `HdcPath` 属性）：
-
-1. **程序同目录的 `hdc.exe`** —— 最省事；
-2. 环境变量 **`LINGXI_HDC`** 指向的完整路径；
-3. **`PATH`** 里的 `hdc.exe`；
-4. **DevEco Studio 默认安装路径**：
-   `%ProgramFiles%\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe`
-   （也会扫描 `sdk\` 下的其他版本目录，取找到的第一个）
-
-获取方式三选一：
-
-- **从 DevEco Studio 复制**（最常用）：装好 DevEco Studio 后，到
-  `sdk\default\openharmony\toolchains\` 下把 `hdc.exe` 复制到 `Lingxi.exe` 旁边。
-- **设置环境变量**：`setx LINGXI_HDC "D:\path\to\hdc.exe"`，之后无需复制文件。
-- **加入 PATH**：把 `hdc.exe` 所在目录加进系统 `PATH`。
-
-> 本仓库**不打包 `hdc.exe`**。它属于华为 DevEco Studio 的一部分，跟随其自身许可分发，不适合转授权塞进本仓库。`.gitignore` 已把它排除。
-
----
-
-## 一键编译
-
-在资源管理器里**双击 `build.cmd`**。
-
-它做的事：
-
-1. 定位 `csc.exe`（64 位优先，回退 32 位），找不到就报错退出；
-2. 带上图标与清单资源编译四个源文件；
-3. 输出 `Lingxi.exe` 到仓库根目录；
-4. 打印 `BUILD OK` 或 `BUILD FAILED`。
-
-注意 `build.cmd` 里的资源路径是 **`%~dp0res\app.ico`** 和 **`%~dp0res\app.manifest`** —— 资源在 `res/` 子目录里，不在根目录。如果写成 `%~dp0app.ico` 会得到：
-
-```
-error CS1926: 读取 Win32 清单文件"…\app.manifest"时出错 -- 系统找不到指定的文件
-error CS1567: 生成 Win32 资源时出错: 读取图标"…\app.ico"时出错
-```
-
-`%~dp0` 是批处理里「本脚本所在目录（带尾部反斜杠）」的展开，所以脚本从哪个目录被调用都不影响。
-
----
-
-## 手工编译
-
-在仓库根目录下打开 `cmd.exe`：
-
-```bat
-cd src
-"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:../Lingxi.exe /win32icon:../res/app.ico /win32manifest:../res/app.manifest HdcCore.cs Program.cs MainForm.cs Fluent.cs
-```
-
-各参数含义：
-
-| 参数 | 作用 |
+| 组件 | 版本 / 位置 |
 |---|---|
-| `/nologo` | 不打印编译器版权横幅 |
-| `/target:winexe` | 生成 Windows 图形程序（不是控制台程序，不带黑框） |
-| `/out:../Lingxi.exe` | 产物路径，输出到仓库根目录 |
-| `/win32icon:../res/app.ico` | 嵌入图标（9 档 16–256 像素） |
-| `/win32manifest:../res/app.manifest` | 嵌入清单（声明 `dpiAware=true`） |
+| DevEco Studio | 默认 `C:\Program Files\Huawei\DevEco Studio`（本文命令均按此） |
+| SDK | `DEVECO_SDK_HOME=<DevEco>\sdk`；工程声明 compatibleSdkVersion 5.0.0(12)、targetSdkVersion 6.0.0(20) |
+| JDK | `<DevEco>\jbr` |
+| Node | `<DevEco>\tools\node`（实测 v24.14.1） |
+| hvigor | `<DevEco>\tools\hvigor\bin\hvigorw.js`（同目录有 `hvigorw.bat`） |
+| hdc | `<DevEco>\sdk\default\openharmony\toolchains\hdc.exe`（实测 3.2.0f） |
+| 设备 | HarmonyOS 6 / API 20+，PC / 2in1（全局注入只在 2in1 生效） |
 
-源文件四个，顺序无所谓：
+## 2. Windows 构建（四条命令）
 
-- `HdcCore.cs` —— 核心逻辑
-- `Program.cs` —— 入口
-- `MainForm.cs` —— 界面
-- `Fluent.cs` —— 自绘控件与 DPI 缩放
+四条命令都在同一个 cmd 窗口里按顺序跑，路径为脚本写死的 `ROOT`。
 
-### 关于 `/r:` 引用
-
-`System.Windows.Forms.dll` 和 `System.Drawing.dll` 通常会被 csc **自动解析**（它们在 .NET Framework 的默认引用集里），所以上面的命令没写 `/r:` 也能编过。
-
-但如果你装了多个框架版本、或者遇到 `CS0246: 未能找到类型或命名空间名称`，显式加上更保险：
+### 2.1 configure
 
 ```bat
-"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /out:../Lingxi.exe /win32icon:../res/app.ico /win32manifest:../res/app.manifest /r:System.Windows.Forms.dll /r:System.Drawing.dll HdcCore.cs Program.cs MainForm.cs Fluent.cs
+cd /d C:\Users\Administrator\Desktop\Quick\deskflow-lingxi
+scripts\configure.cmd
 ```
 
-### 预期产物
+实际执行：`vcvars64.bat` → Qt/OpenSSL 的 `bin` 前置到 `PATH` → `cmake -S deskflow -B build -G "Visual Studio 17 2022" -A x64`。关键开关（脚本原样）：
 
 ```
-Lingxi.exe    124,416 字节（约 124 KB）
+-DSKIP_BUILD_TESTS=ON -DBUILD_INSTALLER=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF -DPACKAGE_VERSION_LABEL=flux
+-DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="<Qt>;<OpenSSL>"
 ```
 
-这是实测产物大小。体积这么小是因为完全零第三方依赖。如果产物显著大于这个数，检查是不是误引入了调试符号或多余资源；如果显著小于（比如不到 100 KB），说明资源没嵌进去或编译没真正成功 —— CI 里就有一道 `> 100 KB` 的检查。
+`SKIP_BUILD_TESTS` 只在 `deskflow/src/unittests/CMakeLists.txt` 里生效（跳过构建期 `ctest`）；`BUILD_INSTALLER=OFF` 跳过 CPack，安装包由 `package.ps1` 自己拼。成功时末尾为 `CONFIGURE_EXIT=0`。
 
----
-
-## 在 Git Bash / MSYS 里编译
-
-**不要直接照抄上面的命令。** MSYS 会重写路径参数，导致两种互相矛盾的报错：
-
-- `src/HdcCore.cs` → `error CS1504`（找不到文件）
-- `src\HdcCore.cs` → `error CS2001`（反斜杠被吃掉，变成 `srcHdcCore.cs`）
-
-必须先关掉路径转换，并 `cd` 到 `src` 用裸文件名：
-
-```bash
-export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-cd src
-"C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe" \
-  /nologo /target:winexe /out:../Lingxi.exe \
-  /win32icon:../res/app.ico /win32manifest:../res/app.manifest \
-  HdcCore.cs Program.cs MainForm.cs Fluent.cs
-```
-
-原理详见 [PITFALLS.md 第 5 条](PITFALLS.md#5-git-bash--msys-会重写-windows-路径)。
-
----
-
-## 运行测试
-
-测试需要**真机**：鸿蒙设备已用数据线连接，且 USB 调试已打开并授权。三个脚本都用 PowerShell 5.1（Windows 自带）。
+### 2.2 build
 
 ```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify-recv.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify-gui2.ps1
+scripts\build.cmd
 ```
 
-| 脚本 | 覆盖 | 真机结果 |
+执行 `cmake --build build --config Release -j 8`。脚本先把 `TMP`/`TEMP` 指到 `deskflow-lingxi\tmp`，再进 VS 环境；这一步必须保留，原因见 §5。产物：
+
+```
+build\bin\Release\flux.exe
+build\bin\Release\flux-core.exe
+build\bin\Release\flux-daemon.exe
+```
+
+成功时末尾为 `BUILD_EXIT=0`。
+
+### 2.3 package
+
+```bat
+scripts\package.cmd
+```
+
+`package.cmd` 只设 `TMP`/`TEMP` 后调 `package.ps1`，**不**把 Qt/OpenSSL 的 `bin` 加进 `PATH`——这样后面 `--version` 能真正验证 dist 自包含。`package.ps1` 不使用 `cmake --install`，自己拷贝：
+
+- `build\bin\Release` 下全部 `.exe`/`.dll`（含 `dxcompiler.dll`、`dxil.dll`）；`plugins\` 整树 + Qt SDK 的 `plugins\platforms\qwindows.dll`；`build\translations` 与 Qt SDK 的 `.qm`
+- `tools\openssl\Library\bin` 的 `libcrypto-3-x64.dll`、`libssl-3-x64.dll`
+- `docs\`、`LICENSE`、`LICENSE_EXCEPTION`、根 `README.md`、`settings\Flux.conf`、`scripts\flux-watchdog.ps1` 与 `install-autostart.ps1`
+
+产物：`dist\flux-1.27.1-flux.zip`（压缩包内顶层目录是 `dist\`）。成功时末尾为 `PACKAGE_OK`、`PACKAGE_EXIT=0`。
+
+### 2.4 install
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+从 `dist\flux-1.27.1-flux.zip` 解压安装。默认目标 `%LOCALAPPDATA%\Programs\Flux`；脚本会先探测 `C:\Program Files\Flux` 是否可写，可写就改装到那里。安装后建桌面/开始菜单 `Flux.lnk`、写卸载项（HKLM 优先，失败退 HKCU）、生成 `uninstall.cmd`/`uninstall.ps1`，并跑一次 `flux.exe --version` 与 `flux-core.exe --version` 验证。成功时输出 `INSTALL_OK=1`（失败抛异常，非 0 退出）。
+
+⚠️ 脚本会**无条件删除**旧版 `%LOCALAPPDATA%\Programs\Deskflow-Lingxi` 及其快捷方式/注册表项；仍依赖旧版时不要执行。
+
+可选自检：
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-install.ps1
+```
+
+## 3. 鸿蒙构建
+
+`scripts\harmony\build-hap.cmd` 和 `install-hap.cmd` 里的 `PROJ`/`HAP` 仍指向 `deskflow-win-pack\deskflow-harmonyos-main`，直接跑会构建另一个目录。在当前仓库构建用下面这组命令（工程根换成你的 checkout）：
+
+```bat
+set "DEVECO=C:\Program Files\Huawei\DevEco Studio"
+set "DEVECO_SDK_HOME=%DEVECO%\sdk"
+set "JAVA_HOME=%DEVECO%\jbr"
+set "PATH=%DEVECO%\tools\node;%DEVECO%\tools\ohpm\bin;%DEVECO%\sdk\default\openharmony\toolchains;%DEVECO%\sdk\default\hms\toolchains;%DEVECO%\jbr\bin;%PATH%"
+cd /d C:\Users\Administrator\Desktop\Quick\_gh_clean\harmony
+"%DEVECO%\tools\node\node.exe" "%DEVECO%\tools\hvigor\bin\hvigorw.js" --mode module -p product=default -p buildMode=release assembleHap --no-daemon
+```
+
+产物：`harmony\entry\build\default\outputs\default\entry-default-signed.hap`。装机：
+
+```bat
+set "HDC=C:\Program Files\Huawei\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe"
+"%HDC%" list targets
+"%HDC%" -t <设备序列号> install -r entry\build\default\outputs\default\entry-default-signed.hap
+"%HDC%" -t <设备序列号> rport tcp:24800 tcp:24800
+```
+
+`hdc` 的 `-t` 必须放在子命令前。反向隧道把设备 `24800` 转到本机 `24800`（Flux 服务端端口）；`flux-watchdog.ps1` 会自动补这条隧道，手动命令只用于排查。bundle 名固定 `com.deskflow.ohospoc`。
+
+### 签名的现实约束
+
+`harmony\build-profile.json5` 里已提交一段 `signingConfigs`，`certpath`/`profile`/`storeFile` 是原作者机器的绝对路径 `C:\Users\Administrator\.ohos\config\default_deskflow-harmonyos-main_*.cer/.p7b/.p12`。这些文件**不在仓库里**，换机器就不存在，hvigor 会在签名步骤失败。两条路：
+
+1. **推荐**：DevEco 打开 `harmony` 工程 → File → Project Structure → Signing Configs → 勾选 “Automatically generate signature”（登录华为账号、连接已开开发者模式的真机），DevEco 会把本机签名写回 `build-profile.json5`。
+2. 只想编译不签名：删掉 `signingConfigs` 段和 product 里的 `"signingConfig": "default"`，再跑上面的 hvigor 命令；是否产出 unsigned HAP 及文件名**未在本仓库实测**（见 §8）。
+
+不要把证书/密钥库/口令提交进仓库。
+
+## 4. 首次拉源码的一次性准备
+
+在写死的 `ROOT` 下执行（`install-qt.ps1` 只认这个路径）：
+
+```bat
+cd /d C:\Users\Administrator\Desktop\Quick\deskflow-lingxi
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-qt.ps1
+python scripts\fetch-openssl.py
+```
+
+- `install-qt.ps1` 调 `python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O tools\Qt --archives qtbase qtsvg icu`，日志写 `logs\install-qt.log`。先自行 `pip install aqtinstall`。
+- `fetch-openssl.py` 下载 `openssl-3.6.5-hf411b9b_0.conda`（conda-forge win-64），解出 `tools\openssl\Library`。它只接受 Python 3.14+ 的标准库 `compression.zstd`，否则打印 `ERROR: no zstd module`。
+- 验证点：`tools\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe` 存在；`tools\openssl\Library\include\openssl\ssl.h` 与 `Library\bin\libcrypto-3-x64.dll` 存在。
+- `scripts\build-openssl.cmd` 是另一条路（Perl + nmake，OpenSSL 3.5.4），但它带 `no-shared`，产出静态库，**不能**提供 `package.ps1` 要求的两个运行时 DLL；不要拿它的结果代替 conda 包。
+
+## 5. 常见构建失败 → 症状 → 处置
+
+| 症状（原文） | 原因 | 处置 |
 |---|---|---|
-| `verify.ps1` | 7 项：exe 存在 / `hdc -v` / 设备在线 / 静默传输 / 远程落盘核对 / MessageBox 文案 / 清理 | `PASS=7 FAIL=0` |
-| `verify-recv.ps1` | 8 项：中文名、目录递归拉取、覆盖写入、缺文件失败路径等 | `PASS=8 FAIL=0` |
-| `verify-gui2.ps1` | 拖拽接线与分栏拖动 | 通过 |
+| `Unable to query qtpaths`（build 阶段，windeployqt 打印） | `TMP`/`TEMP` 指向不存在或不可写的目录 | 用 `scripts\build.cmd`；或手工 `set TMP=<root>\tmp`、`set TEMP=%TMP%` 后再 `cmake --build` |
+| `Could not find the compiler specified in the environment variable RC: 0.` | 当前 cmd 的 `RC` 被污染成 `0`，CMake 把它当资源编译器路径 | 新开一个 cmd，`set RC=` 清空，再跑 `scripts\configure.cmd`；不要手工设 `RC` |
+| 中文界面文字乱码 / `C4819` | 源文件是 UTF-8 无 BOM，MSVC 14.44 按系统代码页（CP936）解码；CMake 没有加 `/utf-8` | 含中文字面量的 `.cpp/.h` 必须存成 **UTF-8 with BOM**（参照 `HdcProcess.cpp/.h`） |
+| `Unable to locate the Qt Deploy Tool: "windeployqt"` | 配置时 Qt 的 `bin` 不在 `PATH` | 用 `configure.cmd`（它会前置 Qt `bin`），不要裸跑 cmake |
+| `Missing file: ...\build\bin\Release\flux.exe  (build the source first...)` | 没 build 就 package | 先跑 §2.2，再跑 §2.3 |
+| `Missing file: C:\Program Files\7-Zip\7z.exe` | 没装 7-Zip | 安装 7-Zip 到默认路径，或改 `package.ps1`/`install.ps1` 的 `$SevenZip` |
+| `flux.exe --version exit code ... (dist not self-contained?)` | dist 缺 DLL（常见是漏 Qt 插件或 OpenSSL DLL） | 不要用 `cmake --install` 代替 `package.ps1`；检查 dist 里 `libcrypto-3-x64.dll`、`libssl-3-x64.dll`、`plugins\platforms\qwindows.dll` |
 
-脚本支持传参覆盖默认值：
+另外：`configure.cmd` 里 `%ROOT%\tools\cmake\bin\cmake.exe` 这个探测是死代码（该文件不存在），实际用的是 PATH 上的 cmake 4.4.3；`OpenSSL_*` 四个变量在 configure 日志里会报 unused，OpenSSL 是靠 `CMAKE_PREFIX_PATH` 找到的，属正常。
 
-```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1 -Root "D:\path\to\lingxi" -Serial <设备序列号>
+## 6. 验证构建产物
+
+`scripts\verify-install.ps1` 依次检查：① `settings\Flux.conf` 等 3 秒再读，确认没被 `--version` 启动写坏；② 正在运行的 `flux.exe`/`flux-core.exe`/`flux-daemon.exe`；③ 原版 Deskflow（`C:\Program Files\Deskflow\...`、`%APPDATA%\Deskflow\Deskflow.conf`）未被破坏；④ 安装目录里 exe/core/daemon、`qwindows.dll`、两个 OpenSSL DLL、`README`、`uninstall.cmd`/`.ps1`；⑤ 桌面与开始菜单快捷方式、HKCU 卸载项。全过则打印 `VERIFY_OK=1`。
+
+注意它只看 `%LOCALAPPDATA%\Programs\Flux`；若 `install.ps1` 装到了 `C:\Program Files\Flux`，这个脚本会看不到。
+
+版本输出（本机实测）：
+
+```
+> "%LOCALAPPDATA%\Programs\Flux\flux.exe" --version
+initial language: zh_CN
+Flux: 1.27.0
+Copyright (C) 2024-2026 Flux Devs
+...
+
+> "%LOCALAPPDATA%\Programs\Flux\flux-core.exe" --version
+flux-core.exe v1.27.0, protocol v1.8
 ```
 
-> ⚠️ 这些 `.ps1` 文件**必须保存为 UTF-8 带 BOM**。否则 PowerShell 5.1 会按 GB2312 解码，中文字面量静默变乱码且不报错。详见 [PITFALLS.md 第 4 条](PITFALLS.md)。
+（上例是 1.27.0 安装；1.27.1 包的对应行是 `Flux: 1.27.1` / `v1.27.1`。`package.ps1` 只校验输出里含 `1.27.1`。）
 
-### 在 CI 里
+## 7. CI 现状
 
-CI 没有真机、也没有 `hdc.exe`，所以**只验证能编译通过**，不跑上面这些脚本。见 `.github/workflows/build.yml`。
+当前工作树里**没有** `.github/workflows/build.yml`（已被删除）。仓库历史里那份也不能用：它检查 `csc.exe`、跑**根目录** `build.cmd`、断言产物是根目录的 `Lingxi.exe`（≥100 KB 且内嵌 `dpiAware` manifest）——那是旧 C# WinForms 项目的流水线；本仓库没有根 `build.cmd`、没有 `Lingxi.exe`，真产物是 `build\bin\Release\flux.exe`。它也没装 Qt/OpenSSL、没跑 CMake。结论：**CI 当前不验证本构建，不能用绿灯作为构建通过依据**。
 
----
+## 8. 未能核实 / 已知不确定
 
-## 常见编译错误
-
-| 错误 | 原因 | 修法 |
-|---|---|---|
-| `CS1926` 读取 Win32 清单文件出错 | `/win32manifest:` 指向的路径不对 | 资源在 `res/` 下，用 `../res/app.manifest` |
-| `CS1567` 生成 Win32 资源时出错 | `/win32icon:` 路径不对 | 用 `../res/app.ico` |
-| `CS1504` 源文件未能打开 | Git Bash 路径被改写 | 见上文 Git Bash 一节 |
-| `CS2001` 未能找到源文件 | 反斜杠被吃掉 | 用 `/` 或 `cd src` 后用裸文件名 |
-| `CS0246` 未能找到类型或命名空间名称 | 缺 `/r:System.Windows.Forms.dll` | 显式加 `/r:` 引用 |
-| `CS1525` / `CS1026` 之类的语法错 | 用了 C# 6+ 语法 | 见下方语言子集限制 |
-| `CS1617` 语言版本无效 | 手动指定了 `/langversion` | 去掉该参数，默认就是 C# 5 |
-
----
-
-## 语言子集限制（重要）
-
-编译器是 .NET Framework 4.0 的 `csc.exe`，它只支持 **C# 5**。以下语法**一律不能用**，用了就编译失败：
-
-- `$"..."` 字符串插值（C# 6）
-- `?.` / `?[` 空传播运算符（C# 6）
-- `nameof(...)`（C# 6）
-- 表达式体成员 `=>`（C# 6）
-- 自动属性初始化器 `{ get; set; } = x;`（C# 6）
-- `out var`（C# 7）
-- 元组 `(a, b)` 与解构（C# 7）
-- 模式匹配 `is Type x`（C# 7）
-- 局部函数（C# 7）
-
-**可以用的**：`string.Format`、`var`、LINQ、泛型、lambda、`async/await`（C# 5 就有，但 WinForms 里用后台线程更稳）。
-
-写新代码时如果习惯性敲了 `$"..."`，编译器会在那一行报 `CS1056: 意外的字符"$"`。改成 `string.Format("{0}", x)` 即可。
-
----
-
-## 修改清单（改代码时容易忘的地方）
-
-- **改像素尺寸**：所有常量以 96 DPI 为基准书写，落屏时统一过 `Fluent.S()` / `Fluent.SF()`。新加的固定像素**不要忘了包一层**，否则在高 DPI 下尺寸不对。
-- **改随 DPI 变化的尺寸**：必须是**属性**，不能是 `const`（`const` 编译期固化，运行时改不了）。参考 `FluentTabs.StripHeightPx`。
-- **改成功判定**：绝不能依赖 hdc 的退出码，只能看 stdout 有没有 `FileTransfer finish, Size:`。[PITFALLS.md 第 3 条](PITFALLS.md)。
-- **加资源文件**：记得同时更新 `build.cmd` 与 CI workflow 里的资源路径。
-- **改 `.ps1`**：保存时确认带 UTF-8 BOM。
+1. `RC: 0.` 这一条来自交接记录，未在本机复现出同样的报错；处置（新 shell、`set RC=`）按 MSVC/CMake 行为给出。
+2. 鸿蒙端没有在本机跑过完整 hvigor 构建；`entry-default-signed.hap` 与 `hdc install -r` 是按脚本和工程约定写的，未实测本次源码。
+3. 缺签名材料时删掉 `signingConfigs` 是否产出 unsigned HAP、产物叫什么，未实测。
+4. 交接材料说 `install-qt.ps1` 会下 `qttools`，实际脚本只有 `qtbase qtsvg icu`；本文按脚本写。
+5. 交接材料按 1.27.0 给产物名，当前 `CMakeLists.txt`、`package.ps1`、`install.ps1` 已统一到 **1.27.1**；若最终发布回退版本号，`dist\flux-1.27.1-flux.zip` 需同步改。
+6. `scripts\build-openssl.cmd` 的实际产物未跑过；仅从脚本的 `no-shared` 判定它不提供 package 需要的 DLL。
+7. `scripts\harmony\build-hap.cmd`/`install-hap.cmd` 中的 `PROJ`、`HAP` 路径是旧树，本文没有改脚本，只把可用命令写在上文。

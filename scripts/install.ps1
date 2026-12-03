@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
-if ($Zip -eq '') { $Zip = Join-Path $Root 'dist\flux-1.27.0-flux.zip' }
+if ($Zip -eq '') { $Zip = Join-Path $Root 'dist\flux-1.27.1-flux.zip' }
 if ($Target -eq '') {
     $Target = Join-Path $env:LOCALAPPDATA 'Programs\Flux'
     try {
@@ -162,8 +162,8 @@ try {
 }
 $SizeKB = [int]((Get-ChildItem $Target -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1KB)
 $Vals = [ordered]@{
-    DisplayName     = 'Flux 1.27.0-flux'
-    DisplayVersion  = '1.27.0.0'
+    DisplayName     = 'Flux 1.27.1-flux'
+    DisplayVersion  = '1.27.1.0'
     Publisher       = 'Flux merged build'
     InstallLocation = $Target
     DisplayIcon     = (Join-Path $Target 'flux.exe')

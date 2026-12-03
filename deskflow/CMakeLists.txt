@@ -42,7 +42,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Fallback for when git can not be found
 set(FLUX_VERSION_MAJOR 1)
 set(FLUX_VERSION_MINOR 27)
-set(FLUX_VERSION_PATCH 0)
+set(FLUX_VERSION_PATCH 1)
 set(FLUX_VERSION_TWEAK 0)
 
 # Get the version from git if it's a git repository

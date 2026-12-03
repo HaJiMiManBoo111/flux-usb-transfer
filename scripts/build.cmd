@@ -1,7 +1,7 @@
 @echo off
 REM Build Flux (Release, x64). Sets TMP/TEMP because windeployqt needs a writable temp dir.
 setlocal
-set ROOT=C:\Users\Administrator\Desktop\Quick\deskflow-lingxi
+for %%i in ("%~dp0..") do set "ROOT=%%~fi"
 set QT=%ROOT%\tools\Qt\6.8.3\msvc2022_64
 set OSSL=%ROOT%\tools\openssl\Library
 if not exist "%ROOT%\tmp" mkdir "%ROOT%\tmp"

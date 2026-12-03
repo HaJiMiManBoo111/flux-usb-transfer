@@ -1,7 +1,7 @@
 # Install OpenSSL 3.5.4 (MSVC x64, static) into tools/openssl
 # Run inside a VS2022 x64 developer environment.
 param(
-    [string]$Root = 'C:\Users\Administrator\Desktop\Quick\deskflow-lingxi'
+    [string]$Root = (Split-Path -Parent $PSScriptRoot)
 )
 
 $ErrorActionPreference = 'Stop'
