@@ -55,7 +55,8 @@ function Repair-Autostart {
         if (Test-Path -LiteralPath $vbs) { return }
         $canon = $PSCommandPath
         $lines = @(
-            "' Flux logon autostart - single entry. Launches the persistent watchdog.",
+            ' Flux logon autostart - supervisor. Keeps the watchdog alive: if the',
+            ' PowerShell process exits (crash / hdc hang), it is relaunched after 30 s.',
             'Option Explicit',
             'Dim shell, fso, ps1, cmd',
             'Set shell = CreateObject("WScript.Shell")',
@@ -64,10 +65,13 @@ function Repair-Autostart {
             'If Not fso.FileExists(ps1) Then',
             ('    ps1 = "' + (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\flux-watchdog.ps1') + '"'),
             'End If',
-            'If fso.FileExists(ps1) Then',
-            '    cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & ps1 & """"',
-            '    shell.Run cmd, 0, False',
-            'End If'
+            'Do',
+            '    If fso.FileExists(ps1) Then',
+            '        cmd = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & ps1 & """"',
+            '        shell.Run cmd, 0, True',
+            '    End If',
+            '    WScript.Sleep 30000',
+            'Loop'
         )
         [System.IO.File]::WriteAllLines($vbs, $lines, (New-Object System.Text.ASCIIEncoding))
         Write-Log 'restored missing Startup\FluxAutoStart.vbs'
@@ -117,8 +121,6 @@ function Invoke-Hdc {
         $psi.RedirectStandardError = $true
         $psi.CreateNoWindow = $true
         $p = [System.Diagnostics.Process]::Start($psi)
-        $so = $p.StandardOutput.ReadToEndAsync()
-        $se = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($TimeoutSec * 1000)) {
             try { $p.Kill() } catch {}
             $script:hdcTimeouts++
@@ -133,7 +135,9 @@ function Invoke-Hdc {
             return ''
         }
         $script:hdcTimeouts = 0
-        return ($so.Result + $se.Result)
+        $outText = ''
+        try { $outText = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd() } catch {}
+        return $outText
     } catch { return '' }
 }
 
@@ -168,6 +172,7 @@ $lastRescue = Get-Date '2000-01-01'
 Repair-Autostart
 
 while ($true) {
+    try {
     $cycle++
     if (($cycle % 30) -eq 1) { Repair-Autostart }
 
@@ -336,4 +341,8 @@ while ($true) {
     }
 
     if ($launchPending) { Start-Sleep -Seconds 5 } else { Start-Sleep -Seconds $IntervalSec }
+    } catch {
+        Write-Log ('cycle error: ' + $_.Exception.Message)
+        Start-Sleep -Seconds 15
+    }
 }
