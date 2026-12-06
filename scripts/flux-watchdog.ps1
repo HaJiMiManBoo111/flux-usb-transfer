@@ -98,13 +98,52 @@ function Get-CoreMode {
     return 2
 }
 
+$script:hdcTimeouts = 0
+
+function Invoke-Hdc {
+    # hdc.exe has no internal timeout. A wedged hdc server made the whole
+    # watchdog block forever on one call (2026-12-06: 24800 tunnel lost and
+    # never re-added). Every call now has a hard timeout; two timeouts in a
+    # row restart the hdc server so the next cycle can re-add the tunnel.
+    param([string[]]$HdcArgs, [int]$TimeoutSec = 20)
+    if (-not (Test-Path -LiteralPath $Hdc)) { return '' }
+    $quoted = ($HdcArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $Hdc
+        $psi.Arguments = $quoted
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $so = $p.StandardOutput.ReadToEndAsync()
+        $se = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            try { $p.Kill() } catch {}
+            $script:hdcTimeouts++
+            Write-Log ('hdc timeout (' + $script:hdcTimeouts + '): ' + ($HdcArgs -join ' '))
+            if ($script:hdcTimeouts -ge 2) {
+                Write-Log 'hdc unresponsive twice, restarting hdc server'
+                try { & $Hdc kill 2>&1 | Out-Null } catch {}
+                Start-Sleep -Seconds 3
+                try { & $Hdc start 2>&1 | Out-Null } catch {}
+                $script:hdcTimeouts = 0
+            }
+            return ''
+        }
+        $script:hdcTimeouts = 0
+        return ($so.Result + $se.Result)
+    } catch { return '' }
+}
+
 function Get-UsbTarget {
     if (-not (Test-Path -LiteralPath $Hdc)) { return $null }
-    $v = (& $Hdc list targets -v 2>&1 | Out-String)
+    $v = Invoke-Hdc @('list','targets','-v')
     foreach ($line in ($v -split "`r?`n")) {
         if ($line -match '^\s*(\S+)\s+.*USB') { return $Matches[1] }
     }
-    $p = (& $Hdc list targets 2>&1 | Out-String)
+    $p = Invoke-Hdc @('list','targets')
     foreach ($line in ($p -split "`r?`n")) {
         $s = $line.Trim()
         if ($s -match '^[A-Za-z0-9._:-]+$') { return $s }
@@ -218,13 +257,13 @@ while ($true) {
     if (Test-Path -LiteralPath $Hdc) {
         $t = Get-UsbTarget
         if ($t) {
-            $rev = (& $Hdc -t $t fport ls 2>&1 | Out-String)
+            $rev = Invoke-Hdc @('-t',$t,'fport','ls')
             $hasTunnel = ($rev -match 'tcp:24800')
             if (-not $hasTunnel) {
                 $now = Get-Date
                 if (($now - $lastRepair).TotalSeconds -ge 45) {
                     Write-Log ('reverse tunnel missing for ' + $t + ', re-adding')
-                    & $Hdc -t $t rport "tcp:$Port" "tcp:$Port" 2>&1 | Out-Null
+                    Invoke-Hdc @('-t',$t,'rport',"tcp:$Port","tcp:$Port") | Out-Null
                     Write-Log ('re-added reverse tunnel for ' + $t)
                     $lastRepair = $now
                 }
@@ -235,7 +274,7 @@ while ($true) {
             # HarmonyOS gives third-party apps no BOOT_COMPLETED receiver, so a
             # rebooted device has nothing running until the user taps the icon.
             # `uptime -s` is readable over hdc and changes exactly once a boot.
-            $boot = ((& $Hdc -t $t shell 'uptime -s' 2>&1 | Out-String)).Trim()
+            $boot = (Invoke-Hdc @('-t',$t,'shell','uptime -s')).Trim()
             if ($boot -match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') {
                 $lastBoot = ''
                 if (Test-Path -LiteralPath $StateFile) {
@@ -277,7 +316,7 @@ while ($true) {
                 } else {
                     $launchTries++
                     $cmd = 'aa start -a ' + $Ability + ' -b ' + $Bundle + ' --ps host 127.0.0.1 --ps port ' + $Port + ' --ps screen ' + $ScreenName + ' --ps autoreconnect true'
-                    $out = (& $Hdc -t $t shell $cmd 2>&1 | Out-String)
+                    $out = Invoke-Hdc @('-t',$t,'shell',$cmd)
                     if ($out -match 'start ability successfully') {
                         $launchPending = $false
                         $lastLaunch = Get-Date
